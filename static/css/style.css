@@ -165,10 +165,10 @@ img.leaflet-tile {
     border: 1px solid var(--border);
     border-radius: var(--radius);
     box-shadow: var(--shadow-lg), var(--shadow-glow);
-    padding: 18px 20px;
+    padding: 20px;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 12px;
     scrollbar-width: thin;
     scrollbar-color: var(--border) transparent;
 }
@@ -182,7 +182,8 @@ img.leaflet-tile {
 /* Header */
 .control-header {
     border-bottom: 1px solid var(--border);
-    padding-bottom: 10px;
+    padding-bottom: 12px;
+    flex-shrink: 0;
     display: flex;
     justify-content: space-between;
     align-items: center;
@@ -245,8 +246,9 @@ img.leaflet-tile {
 .control-body {
     display: flex;
     flex-direction: column;
-    gap: 10px;
-    overflow: hidden;
+    gap: 12px;
+    flex-shrink: 0;
+    overflow: visible;
     transition: max-height 0.4s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.3s ease;
     max-height: 1200px;
     opacity: 1;
@@ -256,12 +258,14 @@ img.leaflet-tile {
     max-height: 0;
     opacity: 0;
     margin: 0;
+    overflow: hidden;
 }
 
 /* ── Mode Toggle ─────────────────────────────────────────────────── */
 
 .mode-toggle {
     display: flex;
+    flex-shrink: 0;
     background: var(--surface-raised);
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
@@ -332,6 +336,7 @@ img.leaflet-tile {
     display: flex;
     flex-direction: column;
     gap: 5px;
+    flex-shrink: 0;
 }
 
 .form-group label,
@@ -394,6 +399,7 @@ select.input-field {
     display: flex;
     flex-direction: column;
     gap: 5px;
+    flex-shrink: 0;
     overflow: hidden;
     max-height: 0;
     opacity: 0;
@@ -401,8 +407,9 @@ select.input-field {
 }
 
 .datetime-group.visible {
-    max-height: 80px;
+    max-height: 120px;
     opacity: 1;
+    overflow: visible;
 }
 
 .datetime-group.hidden {
@@ -414,6 +421,7 @@ select.input-field {
 
 .btn-route {
     width: 100%;
+    flex-shrink: 0;
     padding: 12px;
     min-height: 48px;  /* Mobile touch target — Google Material Design spec */
     border: none;
@@ -465,11 +473,12 @@ select.input-field {
 
 .results-dashboard {
     border-top: 1px solid var(--border);
-    padding-top: 10px;
+    padding-top: 12px;
     animation: fadeSlideIn 0.35s ease;
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 10px;
+    flex-shrink: 0;
 }
 
 @keyframes fadeSlideIn {
@@ -490,9 +499,9 @@ select.input-field {
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 2px;
+    gap: 3px;
     min-width: 0;
-    padding: 8px 10px;
+    padding: 12px 10px;
     border-radius: var(--radius-sm);
     background: var(--surface-raised);
     border: 1px solid var(--border);
@@ -506,13 +515,13 @@ select.input-field {
 }
 
 .metric-icon {
-    font-size: 1rem;
+    font-size: 1.15rem;
     line-height: 1;
-    margin-bottom: 1px;
+    margin-bottom: 2px;
 }
 
 .metric-value {
-    font-size: 1.2rem;
+    font-size: 1.3rem;
     font-weight: 700;
     line-height: 1.2;
     color: var(--text);
@@ -520,7 +529,7 @@ select.input-field {
 }
 
 .metric-label {
-    font-size: 0.65rem;
+    font-size: 0.68rem;
     font-weight: 600;
     line-height: 1.2;
     color: var(--text-muted);
@@ -530,14 +539,14 @@ select.input-field {
 
 /* Route path display */
 .route-path {
-    padding: 8px 12px;
+    padding: 9px 12px;
     border-radius: var(--radius-sm);
     background: var(--surface-raised);
     border: 1px solid var(--border);
     font-size: 0.82rem;
     color: var(--text);
     font-weight: 500;
-    line-height: 1.45;
+    line-height: 1.5;
     word-break: break-word;
 }
 
@@ -572,7 +581,7 @@ select.input-field {
     display: flex;
     justify-content: space-between;
     gap: 8px;
-    padding: 8px 10px;
+    padding: 9px 12px;
     border-radius: var(--radius-sm);
     background: var(--surface-raised);
     border: 1px solid var(--border);
@@ -582,7 +591,7 @@ select.input-field {
     display: flex;
     align-items: center;
     gap: 5px;
-    font-size: 0.68rem;
+    font-size: 0.7rem;
     font-weight: 500;
     color: var(--text-muted);
     line-height: 1.25;
@@ -612,7 +621,7 @@ select.input-field {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding: 5px 10px;
+    padding: 6px 12px;
     border-radius: 20px;
     background: var(--surface-raised);
     border: 1px solid var(--border);
@@ -634,8 +643,9 @@ select.input-field {
 .nav-controls {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    padding-top: 2px;
+    gap: 8px;
+    padding-top: 4px;
+    flex-shrink: 0;
 }
 
 .nav-buttons-row {
