@@ -165,10 +165,10 @@ img.leaflet-tile {
     border: 1px solid var(--border);
     border-radius: var(--radius);
     box-shadow: var(--shadow-lg), var(--shadow-glow);
-    padding: 22px;
+    padding: 18px 20px;
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: 10px;
     scrollbar-width: thin;
     scrollbar-color: var(--border) transparent;
 }
@@ -182,7 +182,7 @@ img.leaflet-tile {
 /* Header */
 .control-header {
     border-bottom: 1px solid var(--border);
-    padding-bottom: 14px;
+    padding-bottom: 10px;
     display: flex;
     justify-content: space-between;
     align-items: center;
@@ -245,7 +245,7 @@ img.leaflet-tile {
 .control-body {
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: 10px;
     overflow: hidden;
     transition: max-height 0.4s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.3s ease;
     max-height: 1200px;
@@ -465,11 +465,11 @@ select.input-field {
 
 .results-dashboard {
     border-top: 1px solid var(--border);
-    padding-top: 14px;
+    padding-top: 10px;
     animation: fadeSlideIn 0.35s ease;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 8px;
 }
 
 @keyframes fadeSlideIn {
@@ -480,17 +480,19 @@ select.input-field {
 /* Metrics grid */
 .metrics-grid {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, 1fr);
     width: 100%;
-    gap: 12px;
+    gap: 10px;
 }
 
 .metric-card {
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 4px;
-    padding: 20px 12px 18px;
+    justify-content: center;
+    gap: 2px;
+    min-width: 0;
+    padding: 8px 10px;
     border-radius: var(--radius-sm);
     background: var(--surface-raised);
     border: 1px solid var(--border);
@@ -504,20 +506,23 @@ select.input-field {
 }
 
 .metric-icon {
-    font-size: 1.25rem;
-    margin-bottom: 4px;
+    font-size: 1rem;
+    line-height: 1;
+    margin-bottom: 1px;
 }
 
 .metric-value {
-    font-size: 1.5rem;
+    font-size: 1.2rem;
     font-weight: 700;
+    line-height: 1.2;
     color: var(--text);
     letter-spacing: -0.02em;
 }
 
 .metric-label {
-    font-size: 0.75rem;
+    font-size: 0.65rem;
     font-weight: 600;
+    line-height: 1.2;
     color: var(--text-muted);
     text-transform: uppercase;
     letter-spacing: 0.05em;
@@ -525,14 +530,14 @@ select.input-field {
 
 /* Route path display */
 .route-path {
-    padding: 10px 12px;
+    padding: 8px 12px;
     border-radius: var(--radius-sm);
     background: var(--surface-raised);
     border: 1px solid var(--border);
     font-size: 0.82rem;
     color: var(--text);
     font-weight: 500;
-    line-height: 1.6;
+    line-height: 1.45;
     word-break: break-word;
 }
 
@@ -565,8 +570,9 @@ select.input-field {
 
 .congestion-legend {
     display: flex;
-    gap: 14px;
-    padding: 10px 12px;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px;
     border-radius: var(--radius-sm);
     background: var(--surface-raised);
     border: 1px solid var(--border);
@@ -575,10 +581,11 @@ select.input-field {
 .legend-item {
     display: flex;
     align-items: center;
-    gap: 6px;
-    font-size: 0.72rem;
+    gap: 5px;
+    font-size: 0.68rem;
     font-weight: 500;
     color: var(--text-muted);
+    line-height: 1.25;
 }
 
 .legend-dot {
@@ -605,7 +612,7 @@ select.input-field {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding: 6px 12px;
+    padding: 5px 10px;
     border-radius: 20px;
     background: var(--surface-raised);
     border: 1px solid var(--border);
@@ -627,8 +634,8 @@ select.input-field {
 .nav-controls {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding-top: 6px;
+    gap: 6px;
+    padding-top: 2px;
 }
 
 .nav-buttons-row {
