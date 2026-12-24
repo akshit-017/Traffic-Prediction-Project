@@ -23,7 +23,7 @@ from datetime import datetime, timedelta, timezone
 import networkx as nx
 import numpy as np
 import requests
-from flask import Flask, jsonify, render_template, request, send_from_directory
+from flask import Flask, jsonify, make_response, render_template, request, send_from_directory
 
 from bengaluru_graph import load_graph
 from database import init_db, log_telemetry
@@ -248,7 +248,9 @@ def reset_fleet():
 
 @app.route("/")
 def index():
-    return render_template("index.html")
+    resp = make_response(render_template("index.html"))
+    resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    return resp
 
 
 @app.route("/sw.js")
