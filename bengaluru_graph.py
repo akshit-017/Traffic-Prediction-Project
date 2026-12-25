@@ -242,6 +242,8 @@ def _decode_polyline(encoded: str) -> list:
         shift = 0
         result = 0
         while True:
+            if index >= len(encoded):
+                return points
             b = ord(encoded[index]) - 63
             index += 1
             result |= (b & 0x1F) << shift
@@ -252,6 +254,8 @@ def _decode_polyline(encoded: str) -> list:
         shift = 0
         result = 0
         while True:
+            if index >= len(encoded):
+                return points
             b = ord(encoded[index]) - 63
             index += 1
             result |= (b & 0x1F) << shift

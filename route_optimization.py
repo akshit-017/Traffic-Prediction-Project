@@ -35,6 +35,7 @@ Usage from app.py:
 
 import math
 import os
+import zlib
 from datetime import datetime, timedelta, timezone
 
 import networkx as nx
@@ -87,6 +88,18 @@ def is_peak_hour(hour: float) -> int:
     return int((8 <= hour < 11.5) or (17 <= hour < 20.5))
 
 
+def _stable_hash(value: str) -> int:
+    """Deterministic hash across Python restarts (replaces salted built-in hash())."""
+    return zlib.crc32(str(value).encode("utf-8")) & 0xFFFFFFFF
+
+
+def _stable_edge_variation(u: str, v: str) -> float:
+    """Deterministic symmetric per-edge variation in [0.92, 1.08]."""
+    a, b = sorted((str(u), str(v)))
+    edge_hash = (_stable_hash(f"{a}||{b}") % 10000) / 10000.0
+    return 0.92 + edge_hash * 0.16
+
+
 def _query_tomtom_speed(lat: float, lng: float, api_key: str):
     """
     Query TomTom Traffic Flow API for current speed at a coordinate.
@@ -109,8 +122,13 @@ def _query_tomtom_speed(lat: float, lng: float, api_key: str):
         flow = data.get("flowSegmentData", {})
         speed = flow.get("currentSpeed")
         free_flow = flow.get("freeFlowSpeed", speed)
-        if speed and speed > 0:
-            return (float(speed), float(free_flow) if free_flow else float(speed))
+        if speed is not None:
+            speed_f = float(speed)
+            ff_f = float(free_flow) if free_flow is not None else speed_f
+            if math.isfinite(speed_f) and speed_f > 0:
+                if not (math.isfinite(ff_f) and ff_f > 0):
+                    ff_f = speed_f
+                return (speed_f, ff_f)
     except Exception as e:
         print(f"[TOMTOM FALLBACK] API timeout or key failure: {e}. Falling back to ML.")
         return None
@@ -161,9 +179,8 @@ def predict_edge_travel_time(
     # Used when ML model is not available
     if ml_model is None:
         effective_speed = max(5.0, base_speed)
-        # Deterministic per-edge variation (±8%) for realism
-        edge_hash = hash((u, v)) % 10000 / 10000.0
-        variation = 0.92 + edge_hash * 0.16  # 0.92 – 1.08
+        # Deterministic symmetric per-edge variation (±8%) for realism
+        variation = _stable_edge_variation(u, v)
         predicted_time = (dist_km / effective_speed) * 60.0 * variation
         return max(0.5, predicted_time)
 
@@ -179,9 +196,9 @@ def predict_edge_travel_time(
                 elif col == "is_peak_hour":
                     features[col] = [is_peak]
                 elif col == "sourceid":
-                    features[col] = [hash(u) % 10000]
+                    features[col] = [_stable_hash(u) % 10000]
                 elif col == "dstid":
-                    features[col] = [hash(v) % 10000]
+                    features[col] = [_stable_hash(v) % 10000]
                 elif col == "geometric_mean_travel_time":
                     # Distance-proxy: approximate travel time at base_speed (seconds)
                     features[col] = [(dist_km / max(base_speed, 5)) * 3600]
@@ -197,8 +214,8 @@ def predict_edge_travel_time(
                 "hour_of_day": [hour_of_day],
                 "day_of_week": [day_of_week],
                 "is_peak_hour": [is_peak],
-                "sourceid": [hash(u) % 10000],
-                "dstid": [hash(v) % 10000],
+                "sourceid": [_stable_hash(u) % 10000],
+                "dstid": [_stable_hash(v) % 10000],
                 "standard_deviation_travel_time": [0.0],
                 "geometric_mean_travel_time": [(dist_km / max(base_speed, 5)) * 3600],
                 "geometric_standard_deviation_travel_time": [0.0],
@@ -210,6 +227,8 @@ def predict_edge_travel_time(
         # historic features: hour, day_of_week, peak flag, and distance.
         # ═══════════════════════════════════════════════════════════════
         predicted_time = float(ml_model.predict(df)[0])
+        if not math.isfinite(predicted_time):
+            raise ValueError(f"Non-finite model prediction: {predicted_time}")
 
         # Sanity bounds: ensure travel time is physically plausible
         # for the given edge distance
@@ -217,10 +236,8 @@ def predict_edge_travel_time(
         max_time = (dist_km / 3.0) * 60.0    # 3 km/h lower bound (crawl)
         predicted_time = max(min_time, min(max_time, predicted_time))
 
-        # Deterministic per-edge variation (±8%) for realism
-        edge_hash = hash((u, v)) % 10000 / 10000.0
-        variation = 0.92 + edge_hash * 0.16  # 0.92 – 1.08
-        predicted_time *= variation
+        # Deterministic symmetric per-edge variation (±8%) for realism
+        predicted_time *= _stable_edge_variation(u, v)
 
         return max(0.5, predicted_time)
 
@@ -277,6 +294,8 @@ def compute_weighted_graph(
 
     fallback_triggered = False
     live_hits = 0
+    consecutive_live_failures = 0
+    live_circuit_open = False
 
     # ═════════════════════════════════════════════════════════════════
     # SINGLE WEIGHT COMPUTATION LOOP (Spec S1 + S2 merged)
@@ -307,7 +326,7 @@ def compute_weighted_graph(
         # When use_live_api=False, this block is SKIPPED entirely
         # and the ML output is used as-is (Spec S1 toggle).
         # ────────────────────────────────────────────────────────────
-        if use_live_api:
+        if use_live_api and not live_circuit_open:
             u_data = graph.nodes[u]
             v_data = graph.nodes[v]
             mid_lat = (u_data["lat"] + v_data["lat"]) / 2
@@ -317,8 +336,15 @@ def compute_weighted_graph(
                 speed_kmh, _ = live_result
                 predicted_time = (dist_km / speed_kmh) * 60.0  # Override ML
                 live_hits += 1
+                consecutive_live_failures = 0
             else:
                 fallback_triggered = True  # TomTom failed -> ML stays as-is
+                consecutive_live_failures += 1
+                if consecutive_live_failures >= 3:
+                    live_circuit_open = True
+                    print("[TOMTOM FALLBACK] Circuit breaker tripped after 3 consecutive failures.")
+        elif use_live_api and live_circuit_open:
+            fallback_triggered = True
 
         # ── Congestion multiplier for segment color rendering ────────
         if dist_km > 0 and predicted_time > 0:

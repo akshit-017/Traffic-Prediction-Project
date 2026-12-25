@@ -21,6 +21,7 @@ import warnings
 import joblib
 import numpy as np
 import pandas as pd
+from sklearn.base import clone
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import (
     HistGradientBoostingRegressor,
@@ -242,6 +243,7 @@ def train_and_compare(preprocessor, X: pd.DataFrame, y: pd.Series):
     best_score = -np.inf
     best_name = None
     best_pipeline = None
+    best_rf_pipeline = None
 
     for name, reg in regressors.items():
         print(f"\n🔧 Training {name} …")
@@ -259,7 +261,7 @@ def train_and_compare(preprocessor, X: pd.DataFrame, y: pd.Series):
             y_tr = y_train
 
         pipe = Pipeline([
-            ("preprocessor", preprocessor),
+            ("preprocessor", clone(preprocessor)),
             ("regressor", reg),
         ])
         pipe.fit(X_tr, y_tr)
@@ -277,20 +279,13 @@ def train_and_compare(preprocessor, X: pd.DataFrame, y: pd.Series):
         if r2 > best_score:
             best_score = r2
             best_name = name
-            # Re-fit on full training set for SVR (it was sampled)
-            if name == "SVR (RBF)" and len(X_train) > SVR_SAMPLE_LIMIT:
-                best_pipeline = Pipeline([
-                    ("preprocessor", preprocessor),
-                    ("regressor", SVR(kernel="rbf")),
-                ])
-                best_pipeline.fit(X_tr, y_tr)  # keep sampled fit for consistency
-            else:
-                best_pipeline = pipe
+            best_pipeline = pipe
 
     # Force the return of the Random Forest model
-    print(f"\n[!] Overriding model selection to forcefully use Random Forest as requested.")
-    best_name = "Random Forest"
-    best_pipeline = best_rf_pipeline
+    if best_rf_pipeline is not None:
+        print(f"\n[!] Overriding model selection to forcefully use Random Forest as requested.")
+        best_name = "Random Forest"
+        best_pipeline = best_rf_pipeline
 
     return best_pipeline, best_name, results
 

@@ -1,4 +1,4 @@
-2// ================================================================
+// ================================================================
 // Bengaluru ML-Powered Traffic Route Optimizer — Frontend Controller
 // Uses /api/predict_route for per-edge congestion coloring
 // OSRM road-following paths + Green/Yellow/Red segment rendering
@@ -94,14 +94,25 @@ const telemetryStatus  = document.getElementById("telemetry-status");
 const telemetryDot     = document.getElementById("telemetry-dot");
 const telemetryText    = document.getElementById("telemetry-text");
 
+// ── HTML Escaping (XSS safety) ──────────────────────────────────
+function escapeHtml(str) {
+    return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+}
+
 // ── Populate Dropdowns ──────────────────────────────────────────
 async function loadNodes() {
     try {
         const res = await fetch("/api/nodes");
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         const nodes = data.nodes || [];
         const optionsHtml = nodes
-            .map((n) => `<option value="${n.id}">${n.name}</option>`)
+            .map((n) => `<option value="${escapeHtml(n.id)}">${escapeHtml(n.name)}</option>`)
             .join("");
         sourceSelect.innerHTML =
             '<option value="" disabled selected>Select origin\u2026</option>' + optionsHtml;
@@ -114,6 +125,11 @@ async function loadNodes() {
 loadNodes();
 
 // ── Mode Toggle ─────────────────────────────────────────────────
+function _toLocalDatetimeInputValue(date) {
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
 function setMode(mode) {
     currentMode = mode;
     modeLive.classList.toggle("active", mode === "live");
@@ -124,7 +140,7 @@ function setMode(mode) {
         if (!departureInput.value) {
             const d = new Date();
             d.setHours(d.getHours() + 1);
-            departureInput.value = d.toISOString().slice(0, 16);
+            departureInput.value = _toLocalDatetimeInputValue(d);
         }
     } else {
         datetimeGroup.classList.remove("visible");
@@ -187,6 +203,7 @@ function decodePolyline(encoded) {
     while (index < encoded.length) {
         let b, shift = 0, result = 0;
         do {
+            if (index >= encoded.length) return points;
             b = encoded.charCodeAt(index++) - 63;
             result |= (b & 0x1f) << shift;
             shift += 5;
@@ -194,6 +211,7 @@ function decodePolyline(encoded) {
         lat += (result & 1) ? ~(result >> 1) : (result >> 1);
         shift = 0; result = 0;
         do {
+            if (index >= encoded.length) return points;
             b = encoded.charCodeAt(index++) - 63;
             result |= (b & 0x1f) << shift;
             shift += 5;
@@ -404,12 +422,6 @@ async function getEdgeCoords(lat1, lng1, lat2, lng2, prebakedCoords) {
 // ================================================================
 btnRoute.addEventListener("click", async () => {
     hideError();
-    resultsDashboard.classList.add("hidden");
-
-    // Stop any active navigation when computing a new route.
-    // Pass reason='rerouted' so /api/end_trip releases old edge_counters
-    // BEFORE the new route is computed (prevents counter double-counting).
-    stopNavigation('rerouted');
 
     const source = sourceSelect.value;
     const destination = destSelect.value;
@@ -418,6 +430,13 @@ btnRoute.addEventListener("click", async () => {
     if (!destination) return showError("Please select a destination.");
     if (source === destination)
         return showError("Origin and destination must differ.");
+
+    resultsDashboard.classList.add("hidden");
+
+    // Stop any active navigation when computing a new route.
+    // Pass reason='rerouted' so /api/end_trip releases old edge_counters
+    // BEFORE the new route is computed (prevents counter double-counting).
+    stopNavigation('rerouted');
 
     // Update button state
     btnRoute.innerHTML = `
@@ -472,7 +491,7 @@ btnRoute.addEventListener("click", async () => {
                 const arrow = i < path.length - 1
                     ? '<span class="path-arrow">\u2192</span>'
                     : "";
-                return `<span class="${cls}">${node}</span>${arrow}`;
+                return `<span class="${cls}">${escapeHtml(node)}</span>${arrow}`;
             })
             .join("");
         routePath.innerHTML = pathHtml;
@@ -481,7 +500,7 @@ btnRoute.addEventListener("click", async () => {
         const modelName = data.model_name || "Heuristic";
         const peakLabel = data.is_peak ? "Peak Hours" : "Off-Peak";
         sourceBadge.innerHTML =
-            `<span class="badge-dot"></span>${modelName} · ${peakLabel}`;
+            `<span class="badge-dot"></span>${escapeHtml(modelName)} · ${peakLabel}`;
 
         resultsDashboard.classList.remove("hidden");
 
@@ -667,10 +686,10 @@ async function renderSegments(data) {
 
         // Rich tooltip
         const tooltipContent =
-            `<strong>${seg.from} → ${seg.to}</strong><br>` +
-            `${seg.distance_km} km · ${seg.time_min} min<br>` +
-            `Speed: ${seg.speed_kmh} km/h<br>` +
-            `<span style="color:${color};font-weight:700">\u25CF ${seg.congestion}</span>`;
+            `<strong>${escapeHtml(seg.from)} → ${escapeHtml(seg.to)}</strong><br>` +
+            `${escapeHtml(seg.distance_km)} km · ${escapeHtml(seg.time_min)} min<br>` +
+            `Speed: ${escapeHtml(seg.speed_kmh)} km/h<br>` +
+            `<span style="color:${escapeHtml(color)};font-weight:700">\u25CF ${escapeHtml(seg.congestion)}</span>`;
 
         line.bindTooltip(tooltipContent, {
             sticky: true,
@@ -830,8 +849,9 @@ function stopNavigation(reason = 'cancelled') {
     }
 
     // 4. Tell the backend to release this session's edge slots.
-    if (isNavigating || reason === 'rerouted') {
-        const sid = SESSION_ID;
+    const activeSid = sessionStorage.getItem('active_session_id');
+    if (isNavigating || activeSid) {
+        const sid = activeSid || SESSION_ID;
         fetch('/api/end_trip', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -952,16 +972,21 @@ async function startNavigation(e) {
             }),
         });
         const tripData = await tripRes.json();
-        console.log("[FLEET] Trip registered:", tripData);
-        
-        // 4b. Store the server-generated session_id
-        if (tripData.session_id) {
-            SESSION_ID = tripData.session_id;
-            sessionStorage.setItem('active_session_id', SESSION_ID);
-            console.log('[FLEET] Backend provided session ID:', SESSION_ID);
+        if (!tripRes.ok || !tripData.session_id) {
+            throw new Error(tripData.error || `HTTP ${tripRes.status}`);
         }
+        console.log("[FLEET] Trip registered:", tripData);
+
+        // 4b. Store the server-generated session_id
+        SESSION_ID = tripData.session_id;
+        sessionStorage.setItem('active_session_id', SESSION_ID);
+        console.log('[FLEET] Backend provided session ID:', SESSION_ID);
     } catch (err) {
         console.error("[FLEET] Failed to register trip:", err);
+        if (wakeLockSentinel) {
+            wakeLockSentinel.release().catch(() => {});
+            wakeLockSentinel = null;
+        }
         alert("Could not register your trip. Please check your connection.");
         btnStartNav.disabled = false;
         return;
@@ -982,7 +1007,7 @@ async function startNavigation(e) {
         iconSize: [16, 16],
         iconAnchor: [8, 8],
     });
-    carMarker = L.marker(startPos, { icon: carIcon, zIndex: 9999 }).addTo(map);
+    carMarker = L.marker(startPos, { icon: carIcon, zIndexOffset: 9999 }).addTo(map);
 
     // 6. Update UI
     btnStartNav.innerHTML = `
@@ -1080,6 +1105,7 @@ async function onGPSPosition(position) {
                 Start Navigation`;
             btnStartNav.classList.remove("navigating");
             isNavigating = false;
+            sessionStorage.removeItem('active_session_id');
             return;
         }
     }
@@ -1108,10 +1134,26 @@ async function onGPSPosition(position) {
         }
 
         const data = await res.json();
+        if (!isNavigating) return;
         console.log(`[FLEET] Telemetry: status=${data.status} | GPS accuracy=${accuracy?.toFixed(0)}m`);
 
         // Update telemetry status UI
-        if (data.status === "on_track") {
+        if (data.status === "arrived") {
+            if (geoWatchId !== null) {
+                navigator.geolocation.clearWatch(geoWatchId);
+                geoWatchId = null;
+            }
+            if (wakeLockSentinel) {
+                wakeLockSentinel.release().catch(() => {});
+                wakeLockSentinel = null;
+            }
+            resetNavUI();
+            sessionStorage.removeItem('active_session_id');
+            telemetryStatus.classList.remove("hidden", "deviated");
+            telemetryStatus.classList.add("on-track");
+            telemetryText.textContent = "\u2713 Arrived at destination";
+
+        } else if (data.status === "on_track") {
             telemetryStatus.classList.remove("deviated");
             telemetryStatus.classList.add("on-track");
             const distToDest = destinationCoords
@@ -1123,6 +1165,10 @@ async function onGPSPosition(position) {
             if (geoWatchId !== null) {
                 navigator.geolocation.clearWatch(geoWatchId);
                 geoWatchId = null;
+            }
+            if (wakeLockSentinel) {
+                wakeLockSentinel.release().catch(() => {});
+                wakeLockSentinel = null;
             }
             resetNavUI();
             sessionStorage.removeItem('active_session_id');
@@ -1141,7 +1187,8 @@ async function onGPSPosition(position) {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({ path: lastRoutePath }), // Do not send session_id
-                }).then(r => r.json()).then(d => {
+                }).then(r => r.ok ? r.json() : null).then(d => {
+                    if (!d || !isNavigating) return;
                     console.log("[FLEET] Auto re-register result:", d);
                     if (d.session_id) {
                         SESSION_ID = d.session_id;
@@ -1158,10 +1205,18 @@ async function onGPSPosition(position) {
 function onGPSError(error) {
     console.warn(`[FLEET] GPS error (code=${error.code}): ${error.message}`);
     
-    // 1. Immediately clear the watch
+    // 1. Immediately clear the watch & wake lock & marker
     if (geoWatchId !== null) {
         navigator.geolocation.clearWatch(geoWatchId);
         geoWatchId = null;
+    }
+    if (wakeLockSentinel) {
+        wakeLockSentinel.release().catch(() => {});
+        wakeLockSentinel = null;
+    }
+    if (carMarker) {
+        map.removeLayer(carMarker);
+        carMarker = null;
     }
 
     // 2. Asynchronous POST /api/end_trip to delete ghost session
@@ -1173,6 +1228,7 @@ function onGPSError(error) {
             body: JSON.stringify({ session_id: sid, reason: 'gps_error' }),
         }).catch(() => {});
     }
+    sessionStorage.removeItem('active_session_id');
 
     // 3. Alert the user
     alert("GPS signal lost or unavailable indoors. Route released.");
@@ -1228,6 +1284,10 @@ async function simulationTick() {
             .then(d => console.log('[FLEET] end_trip (completed):', d))
             .catch(e => console.warn('[FLEET] end_trip failed on completion:', e));
 
+            if (wakeLockSentinel) {
+                wakeLockSentinel.release().catch(() => {});
+                wakeLockSentinel = null;
+            }
             btnWrongTurn.classList.add("hidden");
             btnStartNav.innerHTML = `
                 <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
@@ -1236,6 +1296,7 @@ async function simulationTick() {
                 Start Navigation`;
             btnStartNav.classList.remove("navigating");
             isNavigating = false;
+            sessionStorage.removeItem('active_session_id');
             return;
         }
     }
@@ -1257,9 +1318,25 @@ async function simulationTick() {
         }
 
         const data = await res.json();
+        if (!isNavigating) return;
         console.log(`[FLEET] Sim telemetry: status=${data.status} | step ${carStepIndex}/${routePolylineCoords.length - 1}`);
 
-        if (data.status === "on_track") {
+        if (data.status === "arrived") {
+            if (telemetryInterval) {
+                clearInterval(telemetryInterval);
+                telemetryInterval = null;
+            }
+            if (wakeLockSentinel) {
+                wakeLockSentinel.release().catch(() => {});
+                wakeLockSentinel = null;
+            }
+            resetNavUI();
+            sessionStorage.removeItem('active_session_id');
+            telemetryStatus.classList.remove("hidden", "deviated");
+            telemetryStatus.classList.add("on-track");
+            telemetryText.textContent = "\u2713 Arrived at destination";
+            return;
+        } else if (data.status === "on_track") {
             telemetryStatus.classList.remove("deviated");
             telemetryStatus.classList.add("on-track");
             telemetryText.textContent = `Telemetry active \u00b7 On track (step ${carStepIndex}/${routePolylineCoords.length - 1})`;
@@ -1267,6 +1344,10 @@ async function simulationTick() {
             if (telemetryInterval) {
                 clearInterval(telemetryInterval);
                 telemetryInterval = null;
+            }
+            if (wakeLockSentinel) {
+                wakeLockSentinel.release().catch(() => {});
+                wakeLockSentinel = null;
             }
             resetNavUI();
             sessionStorage.removeItem('active_session_id');
@@ -1276,6 +1357,7 @@ async function simulationTick() {
             telemetryText.textContent = "\u26a0 Deviation detected! Vehicle off-route";
 
             alert("You left the route. Recalculate?");
+            return;
         } else if (data.status === "no_session") {
             console.error("[FLEET] Server has no session for", SESSION_ID, "\u2014 re-registering...");
             if (lastRoutePath && lastRoutePath.length >= 2) {
@@ -1283,7 +1365,8 @@ async function simulationTick() {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({ path: lastRoutePath }), // Do not send session_id
-                }).then(r => r.json()).then(d => {
+                }).then(r => r.ok ? r.json() : null).then(d => {
+                    if (!d || !isNavigating) return;
                     console.log("[FLEET] Auto re-register result:", d);
                     if (d.session_id) {
                         SESSION_ID = d.session_id;
@@ -1297,13 +1380,17 @@ async function simulationTick() {
     }
 
     // Check if simulation reached end of polyline
-    if (carStepIndex >= routePolylineCoords.length - 1 && !simulateDeviation) {
+    if (isNavigating && carStepIndex >= routePolylineCoords.length - 1 && !simulateDeviation) {
         console.log("[FLEET] Simulation complete \u2014 reached end of polyline.");
         telemetryText.textContent = "\u2713 Arrived at destination";
         telemetryStatus.classList.remove("deviated");
         telemetryStatus.classList.add("on-track");
         clearInterval(telemetryInterval);
         telemetryInterval = null;
+        if (wakeLockSentinel) {
+            wakeLockSentinel.release().catch(() => {});
+            wakeLockSentinel = null;
+        }
 
         const sid = SESSION_ID;
         fetch('/api/end_trip', {
@@ -1323,6 +1410,7 @@ async function simulationTick() {
             Start Navigation`;
         btnStartNav.classList.remove("navigating");
         isNavigating = false;
+        sessionStorage.removeItem('active_session_id');
     }
 }
 
@@ -1352,6 +1440,7 @@ window.addEventListener('beforeunload', () => {
     const activeSession = sessionStorage.getItem('active_session_id');
     if (activeSession) {
         const payload = JSON.stringify({ session_id: activeSession, reason: 'page_unload' });
-        navigator.sendBeacon('/api/end_trip', payload);
+        const blob = new Blob([payload], { type: 'application/json' });
+        navigator.sendBeacon('/api/end_trip', blob);
     }
 });

@@ -19,7 +19,10 @@ self.addEventListener('activate', (event) => {
 
 // Fetch — intercept tile requests
 self.addEventListener('fetch', (event) => {
+    if (event.request.method !== 'GET') return;
+
     const url = new URL(event.request.url);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
 
     // Only cache-first for OSM tile requests
     if (url.hostname.endsWith(TILE_HOST)) {
@@ -61,8 +64,10 @@ self.addEventListener('fetch', (event) => {
         return;
     }
 
-    // All other requests — network first (normal behaviour)
+    // All other GET requests — network first (normal behaviour)
     event.respondWith(
-        fetch(event.request).catch(() => caches.match(event.request))
+        fetch(event.request).catch(() =>
+            caches.match(event.request).then((cached) => cached || Response.error())
+        )
     );
 });

@@ -119,10 +119,11 @@ _MODEL_FEATURE_NAMES = None
 try:
     if ML_MODEL and hasattr(ML_MODEL, "named_steps"):
         pre = ML_MODEL.named_steps.get("preprocessor")
-        if pre is not None and hasattr(pre, "transformers"):
+        transformers = getattr(pre, "transformers_", None) or getattr(pre, "transformers", None)
+        if pre is not None and transformers:
             names = []
-            for name, transformer, cols in pre.transformers:
-                if isinstance(cols, list):
+            for name, transformer, cols in transformers:
+                if isinstance(cols, (list, tuple)):
                     names.extend(cols)
             _MODEL_FEATURE_NAMES = names
             print(f"[ML] Feature columns: {_MODEL_FEATURE_NAMES}")
@@ -137,13 +138,29 @@ init_db()
 # HELPER FUNCTIONS
 # =====================================================================
 
+def _get_json_dict() -> dict:
+    """Safely parse a JSON request body as a dict (works with sendBeacon too)."""
+    data = request.get_json(silent=True, force=True)
+    return data if isinstance(data, dict) else {}
+
+
+def _clean_str(value) -> str:
+    """Return stripped string value, or empty string for non-string inputs."""
+    return value.strip() if isinstance(value, str) else ""
+
+
 def _get_ist_datetime(departure_time: str = None) -> datetime:
     """Parse departure_time string or return current IST."""
-    if departure_time:
+    if isinstance(departure_time, str) and departure_time.strip():
         try:
-            dt = datetime.fromisoformat(departure_time)
+            iso = departure_time.strip()
+            if iso.endswith("Z"):
+                iso = iso[:-1] + "+00:00"
+            dt = datetime.fromisoformat(iso)
             if dt.tzinfo is None:
                 dt = dt.replace(tzinfo=IST)
+            else:
+                dt = dt.astimezone(IST)
             return dt
         except (ValueError, TypeError):
             pass
@@ -157,6 +174,7 @@ def _haversine(lat1, lng1, lat2, lng2):
     dphi = math.radians(lat2 - lat1)
     dlambda = math.radians(lng2 - lng1)
     a = math.sin(dphi / 2) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(dlambda / 2) ** 2
+    a = min(1.0, max(0.0, a))
     return R * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
 
 
@@ -241,8 +259,7 @@ def reset_fleet():
     """Development helper to forcefully clear all active sessions and reset edge counters to 0."""
     with _fleet_lock:
         active_sessions.clear()
-        for key in list(edge_counters.keys()):
-            edge_counters[key] = 0
+        edge_counters.clear()
     print("[FLEET] Manual fleet reset complete.")
     return jsonify({"status": "fleet_reset_complete"})
 
@@ -256,11 +273,13 @@ def index():
 @app.route("/sw.js")
 def service_worker():
     """Serve the Service Worker from root scope so it can control all requests."""
-    return send_from_directory(
+    resp = make_response(send_from_directory(
         os.path.join(app.static_folder),
         "sw.js",
         mimetype="application/javascript",
-    )
+    ))
+    resp.headers["Cache-Control"] = "no-cache"
+    return resp
 
 
 @app.route("/api/nodes", methods=["GET"])
@@ -291,11 +310,11 @@ def predict_route():
     Returns segments with [[lat1,lon1],[lat2,lon2]], color (hex), and
     per-segment distance/time, plus totals for the dashboard.
     """
-    payload = request.json or {}
-    source = payload.get("source_id", "").strip()
-    destination = payload.get("destination_id", "").strip()
+    payload = _get_json_dict()
+    source = _clean_str(payload.get("source_id"))
+    destination = _clean_str(payload.get("destination_id"))
     departure_time = payload.get("departure_time")
-    mode = payload.get("mode", "predictive").strip().lower()
+    mode = (_clean_str(payload.get("mode")) or "predictive").lower()
 
     if not source or not destination:
         return jsonify({"error": "source_id and destination_id are required."}), 400
@@ -440,10 +459,10 @@ def get_route():
           "mode": "live" | "predictive",
           "departure_time": "2026-09-11T08:30" }
     """
-    data = request.json or {}
-    source = data.get("source", "").strip()
-    destination = data.get("destination", "").strip()
-    mode = data.get("mode", "live").strip().lower()
+    data = _get_json_dict()
+    source = _clean_str(data.get("source"))
+    destination = _clean_str(data.get("destination"))
+    mode = (_clean_str(data.get("mode")) or "live").lower()
     departure_time = data.get("departure_time")
 
     if not source or not destination:
@@ -559,14 +578,20 @@ def start_trip():
     - Strictly increments edge_counters only for the edges in the chosen path
     - Stores destination coordinates for backend proximity check
     """
-    payload = request.json or {}
-    path = payload.get("path", [])
+    payload = _get_json_dict()
+    path = payload.get("path")
 
-    if len(path) < 2:
+    if not isinstance(path, list) or len(path) < 2:
         return jsonify({"error": "A path with >=2 nodes is required."}), 400
 
-    # Ensure strictly ordered list
+    # Ensure strictly ordered list of valid graph nodes forming valid edges
     path = list(path)
+    for node in path:
+        if not isinstance(node, str) or node not in GRAPH.nodes:
+            return jsonify({"error": f"Unknown node in path: {node}"}), 400
+    for i in range(len(path) - 1):
+        if not GRAPH.has_edge(path[i], path[i + 1]):
+            return jsonify({"error": f"Invalid edge in path: {path[i]} -> {path[i + 1]}"}), 400
 
     # ── Server generates the UUID session_id (Spec §4) ────────────
     # The client does NOT send session_id — it receives the server-generated
@@ -604,9 +629,9 @@ def end_trip():
     - Deletes the session
     - Zero global resets allowed — only per-session cleanup
     """
-    payload = request.json or {}
-    session_id = payload.get("session_id", "").strip()
-    reason = payload.get("reason", "unknown")
+    payload = _get_json_dict()
+    session_id = _clean_str(payload.get("session_id"))
+    reason = _clean_str(payload.get("reason")) or "unknown"
 
     if not session_id:
         return jsonify({"error": "session_id is required."}), 400
@@ -614,9 +639,15 @@ def end_trip():
     with _fleet_lock:
         if session_id not in active_sessions:
             return jsonify({"status": "already_gone", "session_id": session_id})
+        session = active_sessions.pop(session_id)
+        old_edges = session.get("assigned_edges", [])
+        for edge in old_edges:
+            key = tuple(edge)
+            edge_counters[key] = max(0, edge_counters.get(key, 0) - 1)
+            if edge_counters[key] == 0:
+                edge_counters.pop(key, None)
+        edges_released = len(old_edges)
 
-    edges_released = _update_session_edges(session_id, None)
-    
     print(f"[END_TRIP] Released: session={session_id!r}, reason={reason!r}, edges_released={edges_released}")
     return jsonify({
         "status": "released",
@@ -643,13 +674,22 @@ def telemetry():
       - Otherwise:
           Return {"status": "on_track"}
     """
-    payload = request.json or {}
-    session_id = payload.get("session_id", "").strip()
+    payload = _get_json_dict()
+    session_id = _clean_str(payload.get("session_id"))
     lat = payload.get("lat")
     lng = payload.get("lng")
 
     if not session_id or lat is None or lng is None:
         return jsonify({"error": "session_id, lat, and lng are required."}), 400
+
+    try:
+        lat = float(lat)
+        lng = float(lng)
+    except (TypeError, ValueError):
+        return jsonify({"error": "lat and lng must be valid numbers."}), 400
+
+    if not (math.isfinite(lat) and math.isfinite(lng) and -90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0):
+        return jsonify({"error": "lat and lng are out of valid bounds."}), 400
 
     # 1. Threading Deadlock fix: Copy assigned_edges and release lock immediately
     with _fleet_lock:
@@ -713,8 +753,6 @@ def telemetry():
 
     # Deviation > 100m: Instantly acquire _fleet_lock, release edges, pop session
     _update_session_edges(session_id, None)
-    with _fleet_lock:
-        active_sessions.pop(session_id, None)
 
     print(f"[TELEMETRY] DEVIATED: session={session_id!r}")
     return jsonify({
@@ -738,12 +776,13 @@ def fleet_status():
         print(f"[FLEET] Stale session cleaned: {sid}")
 
     with _fleet_lock:
+        now = _time.time()
         active_count = len(active_sessions)
         edge_total   = sum(edge_counters.values())
         sessions_copy = {
             sid: {
                 "edges": len(sdata.get("assigned_edges", [])),
-                "idle_seconds": round(_time.time() - sdata.get("last_seen", _time.time())),
+                "idle_seconds": round(now - sdata.get("last_seen", now)),
             }
             for sid, sdata in active_sessions.items()
         }
