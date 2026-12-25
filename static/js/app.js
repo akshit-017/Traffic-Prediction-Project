@@ -50,13 +50,16 @@ tileLayer.on('tileerror', function (e) {
     // element stays in the DOM without showing a broken-image icon,
     // while the underlying (still-cached) tiles at other zoom levels
     // remain visible through Leaflet's keepBuffer mechanism.
-    e.tile.src =
-        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+    if (e && e.tile) {
+        e.tile.src =
+            'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+    }
 });
 
 // ── State ───────────────────────────────────────────────────────
 let mapLayers = [];
 let currentMode = "live";
+let cachedGraphNodes = [];
 
 // ── Fleet Routing / Navigation State ────────────────────────────
 let lastRoutePath = null;       // Array of node IDs from last computed route
@@ -80,6 +83,7 @@ const modeLive         = document.getElementById("mode-live");
 const modePredictive   = document.getElementById("mode-predictive");
 const datetimeGroup    = document.getElementById("datetime-group");
 const departureInput   = document.getElementById("departure-time");
+const offlineBanner    = document.getElementById("offline-banner");
 const errorMsg         = document.getElementById("error-msg");
 const resultsDashboard = document.getElementById("results-dashboard");
 const metricTime       = document.getElementById("metric-time");
@@ -111,6 +115,7 @@ async function loadNodes() {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         const nodes = data.nodes || [];
+        cachedGraphNodes = nodes;
         const optionsHtml = nodes
             .map((n) => `<option value="${escapeHtml(n.id)}">${escapeHtml(n.name)}</option>`)
             .join("");
@@ -123,6 +128,19 @@ async function loadNodes() {
     }
 }
 loadNodes();
+
+// ── Offline Mode Status Banner ──────────────────────────────────
+function updateOnlineStatus() {
+    if (!offlineBanner) return;
+    if (navigator.onLine) {
+        offlineBanner.classList.add("hidden");
+    } else {
+        offlineBanner.classList.remove("hidden");
+    }
+}
+updateOnlineStatus();
+window.addEventListener("online", updateOnlineStatus);
+window.addEventListener("offline", updateOnlineStatus);
 
 // ── Mode Toggle ─────────────────────────────────────────────────
 function _toLocalDatetimeInputValue(date) {
@@ -227,6 +245,8 @@ function decodePolyline(encoded) {
  * Returns [[lat, lng], ...] or null on failure.
  */
 async function fetchRoadGeometry(lat1, lng1, lat2, lng2) {
+    if (!navigator.onLine) return null;
+
     const cacheKey = `${lat1},${lng1}-${lat2},${lng2}`;
     if (osrmCache[cacheKey]) return osrmCache[cacheKey];
 
@@ -234,8 +254,11 @@ async function fetchRoadGeometry(lat1, lng1, lat2, lng2) {
         `https://router.project-osrm.org/route/v1/driving/` +
         `${lng1},${lat1};${lng2},${lat2}?overview=full&geometries=polyline`;
 
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 4000) : null;
+
     try {
-        const response = await fetch(url);
+        const response = await fetch(url, controller ? { signal: controller.signal } : undefined);
         if (!response.ok) return null;
         const data = await response.json();
         if (data.code !== "Ok" || !data.routes || data.routes.length === 0)
@@ -246,6 +269,8 @@ async function fetchRoadGeometry(lat1, lng1, lat2, lng2) {
     } catch (err) {
         console.warn("OSRM fetch failed:", err.message);
         return null;
+    } finally {
+        if (timeoutId) clearTimeout(timeoutId);
     }
 }
 
@@ -358,11 +383,10 @@ function clampToEndpoints(coords, origin, destination) {
 
 /**
  * Get road-following coords for an edge.
- * Priority: 1) pre-baked road_coords  2) live OSRM  3) straight line
+ * Priority when online: 1) pre-baked road_coords  2) live OSRM  3) straight-line fallback
+ * When offline (!navigator.onLine) or OSRM fails: straight-line dashed fallback.
  *
- * All returned arrays are guaranteed to run origin → destination.
- * Coordinates are clamped so they don't overshoot the endpoints,
- * and overly circuitous paths (>3x direct distance) are rejected.
+ * Returns { coords: [[lat, lng], ...], isFallback: boolean }.
  */
 async function getEdgeCoords(lat1, lng1, lat2, lng2, prebakedCoords) {
     const origin = [lat1, lng1];
@@ -401,19 +425,34 @@ async function getEdgeCoords(lat1, lng1, lat2, lng2, prebakedCoords) {
         return coords;
     }
 
-    // 1. Use pre-baked road coordinates from the server (works offline)
+    // Offline straight-line node-to-node fallback
+    if (!navigator.onLine) {
+        return { coords: [origin, destination], isFallback: true };
+    }
+
+    // 1. Use pre-baked road coordinates from the server
     if (prebakedCoords && Array.isArray(prebakedCoords) && prebakedCoords.length >= 2) {
         const result = processCoords(prebakedCoords);
-        if (result && result.length >= 2) return result;
+        if (result && result.length >= 2) {
+            return { coords: result, isFallback: false };
+        }
     }
-    // 2. Try live OSRM fetch
-    const roadCoords = await fetchRoadGeometry(lat1, lng1, lat2, lng2);
-    if (roadCoords && roadCoords.length >= 2) {
-        const result = processCoords(roadCoords);
-        if (result && result.length >= 2) return result;
+
+    // 2. Try live OSRM fetch (wrapped in try/catch inside fetchRoadGeometry)
+    try {
+        const roadCoords = await fetchRoadGeometry(lat1, lng1, lat2, lng2);
+        if (roadCoords && roadCoords.length >= 2) {
+            const result = processCoords(roadCoords);
+            if (result && result.length >= 2) {
+                return { coords: result, isFallback: false };
+            }
+        }
+    } catch (err) {
+        console.warn("[ROUTE] OSRM road fetch failed, using straight-line fallback:", err);
     }
-    // 3. Fallback: straight line
-    return [[lat1, lng1], [lat2, lng2]];
+
+    // 3. Fallback: straight-line node-to-node polyline
+    return { coords: [origin, destination], isFallback: true };
 }
 
 
@@ -629,13 +668,16 @@ async function renderSegments(data) {
     const allNodes = [];
 
     // First fetch all node positions for the entire graph (for markers)
-    let graphNodes = [];
+    let graphNodes = cachedGraphNodes;
     try {
         const nodesRes = await fetch("/api/nodes");
-        const nodesData = await nodesRes.json();
-        graphNodes = nodesData.nodes || [];
+        if (nodesRes.ok) {
+            const nodesData = await nodesRes.json();
+            graphNodes = nodesData.nodes || cachedGraphNodes;
+            cachedGraphNodes = graphNodes;
+        }
     } catch (e) {
-        console.warn("Could not fetch nodes for markers:", e);
+        console.warn("Could not fetch nodes for markers, using cached nodes:", e);
     }
 
     // Build a lookup of nodes on the path
@@ -648,8 +690,10 @@ async function renderSegments(data) {
     for (let idx = 0; idx < segments.length; idx++) {
         const seg = segments[idx];
         const [[lat1, lng1], [lat2, lng2]] = seg.coordinates;
-        const latlngs = await getEdgeCoords(lat1, lng1, lat2, lng2, seg.road_coords);
-        resolvedRaw.push({ idx, seg, latlngs });
+        const { coords: latlngs, isFallback } = await getEdgeCoords(
+            lat1, lng1, lat2, lng2, seg.road_coords
+        );
+        resolvedRaw.push({ idx, seg, latlngs, isFallback });
         allNodes.push([lat1, lng1]);
         allNodes.push([lat2, lng2]);
     }
@@ -659,30 +703,43 @@ async function renderSegments(data) {
 
     // ── Phase 3: Render each (trimmed) segment on the map ───────
     for (const resolved of resolvedSegments) {
-        const { seg, latlngs } = resolved;
+        const { seg, latlngs, isFallback } = resolved;
         const color = seg.color;
 
         // Skip segments that got trimmed to nothing
         if (latlngs.length < 2) continue;
 
-        // Glow / shadow layer for depth
-        const glow = L.polyline(latlngs, {
-            color: color,
-            weight: 14,
-            opacity: 0.12,
-            lineCap: "round",
-            lineJoin: "round",
-        }).addTo(map);
-        mapLayers.push(glow);
+        if (!isFallback) {
+            // Glow / shadow layer for depth
+            const glow = L.polyline(latlngs, {
+                color: color,
+                weight: 14,
+                opacity: 0.12,
+                lineCap: "round",
+                lineJoin: "round",
+            }).addTo(map);
+            mapLayers.push(glow);
+        }
 
-        // Main colored route line
-        const line = L.polyline(latlngs, {
-            color: color,
-            weight: 7,
-            opacity: 0.9,
-            lineCap: "round",
-            lineJoin: "round",
-        }).addTo(map);
+        // Main colored route line (dashed straight-line fallback when offline/OSRM unavailable)
+        const lineOptions = isFallback
+            ? {
+                color: color,
+                weight: 5,
+                opacity: 0.9,
+                dashArray: "8, 8",
+                lineCap: "round",
+                lineJoin: "round",
+            }
+            : {
+                color: color,
+                weight: 7,
+                opacity: 0.9,
+                lineCap: "round",
+                lineJoin: "round",
+            };
+
+        const line = L.polyline(latlngs, lineOptions).addTo(map);
 
         // Rich tooltip
         const tooltipContent =

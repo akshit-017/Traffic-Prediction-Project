@@ -18,7 +18,7 @@
           integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
 
     <!-- Custom CSS -->
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=6">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=7">
 </head>
 <body>
 
@@ -46,6 +46,12 @@
         </header>
 
         <div class="control-body" id="control-body">
+
+            <!-- Offline Mode Banner (hidden when online) -->
+            <div class="offline-banner hidden" id="offline-banner" role="status" aria-live="polite">
+                <span class="offline-dot"></span>
+                <span>Offline Mode — Using cached map tiles &amp; local ML route fallback.</span>
+            </div>
 
             <!-- Mode Toggle -->
             <div class="mode-toggle">
@@ -183,6 +189,6 @@
     </script>
 
     <!-- App JS -->
-    <script src="{{ url_for('static', filename='js/app.js') }}?v=3"></script>
+    <script src="{{ url_for('static', filename='js/app.js') }}?v=4"></script>
 </body>
 </html>

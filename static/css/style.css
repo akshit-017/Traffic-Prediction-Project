@@ -68,10 +68,19 @@ html, body {
     z-index: 1;
     /* Guarantee minimum height on mobile via vh fallback */
     min-height: 60vh;
+    background-color: #EDE8E0;
+    background-image:
+        linear-gradient(to right, rgba(45, 43, 40, 0.04) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(45, 43, 40, 0.04) 1px, transparent 1px);
+    background-size: 32px 32px;
 }
 
 .leaflet-container {
-    background: #EDE8E0;
+    background-color: #EDE8E0;
+    background-image:
+        linear-gradient(to right, rgba(45, 43, 40, 0.04) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(45, 43, 40, 0.04) 1px, transparent 1px);
+    background-size: 32px 32px;
 }
 
 /* Keep old zoom-level tiles visible when new ones fail (offline) */
@@ -259,6 +268,31 @@ img.leaflet-tile {
     opacity: 0;
     margin: 0;
     overflow: hidden;
+}
+
+/* ── Offline Status Banner ───────────────────────────────────────── */
+
+.offline-banner {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+    padding: 8px 10px;
+    border-radius: var(--radius-xs);
+    background: rgba(196, 150, 62, 0.12);
+    border: 1px solid rgba(196, 150, 62, 0.35);
+    color: #7D5B1C;
+    font-size: 0.72rem;
+    font-weight: 600;
+    line-height: 1.35;
+}
+
+.offline-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--congestion-mod);
+    flex-shrink: 0;
 }
 
 /* ── Mode Toggle ─────────────────────────────────────────────────── */
