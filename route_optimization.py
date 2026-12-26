@@ -140,6 +140,82 @@ def _query_tomtom_speed(lat: float, lng: float, api_key: str):
 # ML PREDICTION — The Historic Core (Spec §1)
 # =====================================================================
 
+def _ensure_single_threaded_inference(ml_model) -> None:
+    """Force n_jobs=1 on tree ensembles at inference to prevent thread contention."""
+    if ml_model is None:
+        return
+    target = ml_model
+    if hasattr(ml_model, "named_steps"):
+        reg = ml_model.named_steps.get("regressor")
+        if reg is not None:
+            target = reg
+    if getattr(target, "n_jobs", None) not in (None, 1):
+        target.n_jobs = 1
+
+
+def _heuristic_edge_time(u: str, v: str, dist_km: float, base_speed: float) -> float:
+    """Deterministic speed-profile fallback travel time (minutes) for one edge."""
+    effective_speed = max(5.0, base_speed)
+    variation = _stable_edge_variation(u, v)
+    predicted_time = (dist_km / effective_speed) * 60.0 * variation
+    return max(0.5, predicted_time)
+
+
+def _build_edge_feature_row(
+    model_feature_names: list,
+    u: str,
+    v: str,
+    dist_km: float,
+    hour_of_day: float,
+    day_of_week: int,
+    is_peak: int,
+    base_speed: float,
+) -> dict:
+    """Build one feature dictionary matching the trained model schema."""
+    if model_feature_names is not None:
+        row = {}
+        for col in model_feature_names:
+            if col == "hour_of_day":
+                row[col] = hour_of_day
+            elif col == "day_of_week":
+                row[col] = day_of_week
+            elif col == "is_peak_hour":
+                row[col] = is_peak
+            elif col == "sourceid":
+                row[col] = _stable_hash(u) % 10000
+            elif col == "dstid":
+                row[col] = _stable_hash(v) % 10000
+            elif col == "geometric_mean_travel_time":
+                row[col] = (dist_km / max(base_speed, 5)) * 3600
+            elif col in ("standard_deviation_travel_time",
+                         "geometric_standard_deviation_travel_time"):
+                row[col] = 0.0
+            else:
+                row[col] = 0.0
+        return row
+
+    return {
+        "hour_of_day": hour_of_day,
+        "day_of_week": day_of_week,
+        "is_peak_hour": is_peak,
+        "sourceid": _stable_hash(u) % 10000,
+        "dstid": _stable_hash(v) % 10000,
+        "standard_deviation_travel_time": 0.0,
+        "geometric_mean_travel_time": (dist_km / max(base_speed, 5)) * 3600,
+        "geometric_standard_deviation_travel_time": 0.0,
+    }
+
+
+def _finalize_predicted_time(raw_time: float, u: str, v: str, dist_km: float) -> float:
+    """Validate, bound, and apply symmetric per-edge variation to a model prediction."""
+    if not math.isfinite(raw_time):
+        raise ValueError(f"Non-finite model prediction: {raw_time}")
+    min_time = (dist_km / 80.0) * 60.0   # 80 km/h upper speed bound
+    max_time = (dist_km / 3.0) * 60.0    # 3 km/h lower bound (crawl)
+    bounded = max(min_time, min(max_time, raw_time))
+    return max(0.5, bounded * _stable_edge_variation(u, v))
+
+
 def predict_edge_travel_time(
     ml_model,
     model_feature_names: list,
@@ -154,97 +230,25 @@ def predict_edge_travel_time(
     """
     Predict travel time (minutes) for a single edge.
 
-    Uses the trained HistGradientBoostingRegressor when available,
-    falling back to a realistic speed-profile heuristic when the
-    ML model is None or prediction fails.
-
-    The ML output is assigned directly to predicted_time — this is the
-    "Historic Core" referenced in the architecture specification.
-
-    Args:
-        ml_model: Trained sklearn pipeline (or None for heuristic-only)
-        model_feature_names: Column names from the model's preprocessor
-        u, v: Source and target node IDs for this edge
-        dist_km: Physical distance of this edge in kilometers
-        hour_of_day: Fractional hour (e.g. 8.5 = 08:30)
-        day_of_week: 0=Monday ... 6=Sunday
-        is_peak: 1 if peak hour, 0 otherwise
-        base_speed: Speed-profile speed (km/h) for this time of day
-
-    Returns:
-        predicted_time (float): Travel time in minutes for this edge
+    Uses the trained ML model when available, falling back to a realistic
+    speed-profile heuristic when the ML model is None or prediction fails.
     """
     import pandas as pd
 
-    # ── Heuristic Fallback: speed profile → travel time ──────────────
-    # Used when ML model is not available
     if ml_model is None:
-        effective_speed = max(5.0, base_speed)
-        # Deterministic symmetric per-edge variation (±8%) for realism
-        variation = _stable_edge_variation(u, v)
-        predicted_time = (dist_km / effective_speed) * 60.0 * variation
-        return max(0.5, predicted_time)
+        return _heuristic_edge_time(u, v, dist_km, base_speed)
 
-    # ── ML Prediction: build feature vector matching model schema ────
     try:
-        if model_feature_names is not None:
-            features = {}
-            for col in model_feature_names:
-                if col == "hour_of_day":
-                    features[col] = [hour_of_day]
-                elif col == "day_of_week":
-                    features[col] = [day_of_week]
-                elif col == "is_peak_hour":
-                    features[col] = [is_peak]
-                elif col == "sourceid":
-                    features[col] = [_stable_hash(u) % 10000]
-                elif col == "dstid":
-                    features[col] = [_stable_hash(v) % 10000]
-                elif col == "geometric_mean_travel_time":
-                    # Distance-proxy: approximate travel time at base_speed (seconds)
-                    features[col] = [(dist_km / max(base_speed, 5)) * 3600]
-                elif col in ("standard_deviation_travel_time",
-                             "geometric_standard_deviation_travel_time"):
-                    features[col] = [0.0]
-                else:
-                    features[col] = [0.0]
-            df = pd.DataFrame(features)
-        else:
-            # Fallback feature set matching Uber Movement schema (8 numeric)
-            df = pd.DataFrame({
-                "hour_of_day": [hour_of_day],
-                "day_of_week": [day_of_week],
-                "is_peak_hour": [is_peak],
-                "sourceid": [_stable_hash(u) % 10000],
-                "dstid": [_stable_hash(v) % 10000],
-                "standard_deviation_travel_time": [0.0],
-                "geometric_mean_travel_time": [(dist_km / max(base_speed, 5)) * 3600],
-                "geometric_standard_deviation_travel_time": [0.0],
-            })
-
-        # ═══════════════════════════════════════════════════════════════
-        # ML MODEL OUTPUT → predicted_time (minutes)
-        # The HistGradientBoostingRegressor predicts travel time based on
-        # historic features: hour, day_of_week, peak flag, and distance.
-        # ═══════════════════════════════════════════════════════════════
+        _ensure_single_threaded_inference(ml_model)
+        row = _build_edge_feature_row(
+            model_feature_names, u, v, dist_km,
+            hour_of_day, day_of_week, is_peak, base_speed,
+        )
+        df = pd.DataFrame([row])
         predicted_time = float(ml_model.predict(df)[0])
-        if not math.isfinite(predicted_time):
-            raise ValueError(f"Non-finite model prediction: {predicted_time}")
-
-        # Sanity bounds: ensure travel time is physically plausible
-        # for the given edge distance
-        min_time = (dist_km / 80.0) * 60.0   # 80 km/h upper speed bound
-        max_time = (dist_km / 3.0) * 60.0    # 3 km/h lower bound (crawl)
-        predicted_time = max(min_time, min(max_time, predicted_time))
-
-        # Deterministic symmetric per-edge variation (±8%) for realism
-        predicted_time *= _stable_edge_variation(u, v)
-
-        return max(0.5, predicted_time)
-
+        return _finalize_predicted_time(predicted_time, u, v, dist_km)
     except Exception as e:
         print(f"[ML] Prediction failed for {u}->{v}: {e}")
-        # Fall back to speed profile on ML error
         effective_speed = max(5.0, base_speed)
         return max(0.5, (dist_km / effective_speed) * 60.0)
 
@@ -341,19 +345,47 @@ def compute_weighted_graph(
     elif use_live_api:
         fallback_triggered = True
 
+    # ── STEP 1: Batched ML prediction for all edges in one call ──────
+    edges_list = list(graph.edges(data=True))
+    predicted_times = None
+    if ml_model is not None and edges_list:
+        try:
+            import pandas as pd
+
+            _ensure_single_threaded_inference(ml_model)
+            rows = [
+                _build_edge_feature_row(
+                    model_feature_names, u, v, data.get("distance_km", 1.0),
+                    hour_of_day, day_of_week, is_peak, base_speed,
+                )
+                for u, v, data in edges_list
+            ]
+            df_batch = pd.DataFrame(rows)
+            raw_preds = ml_model.predict(df_batch)
+            predicted_times = [
+                _finalize_predicted_time(float(raw_preds[i]), u, v, data.get("distance_km", 1.0))
+                for i, (u, v, data) in enumerate(edges_list)
+            ]
+        except Exception as e:
+            print(f"[ML] Batched prediction failed, falling back per-edge: {e}")
+            predicted_times = None
+
     # ═════════════════════════════════════════════════════════════════
     # SINGLE WEIGHT COMPUTATION LOOP (Spec S1 + S2 merged)
     # For each edge: ML prediction -> optional live override -> fleet fusion
     # ═════════════════════════════════════════════════════════════════
-    for u, v, data in graph.edges(data=True):
+    for idx, (u, v, data) in enumerate(edges_list):
         dist_km = data.get("distance_km", 1.0)
 
         # STEP 1: ML PREDICTIVE BASELINE (The Historic Core)
-        predicted_time = predict_edge_travel_time(
-            ml_model, model_feature_names,
-            u, v, dist_km,
-            hour_of_day, day_of_week, is_peak, base_speed,
-        )
+        if predicted_times is not None:
+            predicted_time = predicted_times[idx]
+        else:
+            predicted_time = predict_edge_travel_time(
+                ml_model, model_feature_names,
+                u, v, dist_km,
+                hour_of_day, day_of_week, is_peak, base_speed,
+            )
 
         # STEP 1b: LIVE API OVERRIDE (from concurrent TomTom results)
         if use_live_api:
