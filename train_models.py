@@ -27,8 +27,8 @@ from sklearn.ensemble import (
     HistGradientBoostingRegressor,
     RandomForestRegressor,
 )
-from sklearn.metrics import mean_squared_error, r2_score
-from sklearn.model_selection import train_test_split
+from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+from sklearn.model_selection import GroupShuffleSplit
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 from sklearn.svm import SVR
@@ -41,20 +41,14 @@ RAW_DIR = os.path.join(PROJECT_ROOT, "Raw")
 MODELS_DIR = os.path.join(PROJECT_ROOT, "models")
 OUTPUT_PKL = os.path.join(MODELS_DIR, "best_traffic_model.pkl")
 
-# ── Peak-hour definitions ────────────────────────────────────────────────
-MORNING_PEAK = (8, 11)   # 08:00 – 11:00
-EVENING_PEAK = (17, 20)  # 17:00 – 20:00
+# ── Peak-hour definitions (aligned with route_optimization.py) ───────────
+def _is_peak(hour: float) -> int:
+    """Return 1 if hour falls within morning (08:00-11:30) or evening (17:00-20:30) peak."""
+    return int((8 <= hour < 11.5) or (17 <= hour < 20.5))
+
 
 SVR_SAMPLE_LIMIT = 20_000   # max rows fed to SVR to avoid CPU bottleneck
 DOWNSAMPLE_LIMIT = 100_000  # max rows to keep for training (RAM-friendly)
-
-
-def _is_peak(hour: float) -> int:
-    """Return 1 if hour falls within morning or evening peak windows."""
-    return int(
-        (MORNING_PEAK[0] <= hour <= MORNING_PEAK[1])
-        or (EVENING_PEAK[0] <= hour <= EVENING_PEAK[1])
-    )
 
 
 # =====================================================================
@@ -127,10 +121,19 @@ def load_and_clean() -> pd.DataFrame:
         df = df[mask]
     print(f"   After outlier removal: {df.shape}")
 
-    # ── Downsample for memory ────────────────────────────────────────
+    # ── Target variable (filter valid targets BEFORE sampling) ───────
+    # Convert mean_travel_time (seconds) → minutes for readability.
+    df["travel_time_min"] = df[target_col] / 60.0
+
+    # Remove unrealistic targets (0 < travel_time_min <= 120)
+    df = df[df["travel_time_min"] > 0]
+    df = df[df["travel_time_min"] <= 120]  # cap at 2 hours
+    print(f"   After target range filter: {df.shape}")
+
+    # ── Reproducible sample for training speed & RAM ─────────────────
     if len(df) > DOWNSAMPLE_LIMIT:
-        print(f"\n   ⚠️  Dataset has {len(df):,} rows — downsampling to "
-              f"{DOWNSAMPLE_LIMIT:,} for training speed & RAM.")
+        print(f"\n   ⚠️  Dataset has {len(df):,} rows — sampling "
+              f"{DOWNSAMPLE_LIMIT:,} (random_state=42) for training speed & RAM.")
         df = df.sample(n=DOWNSAMPLE_LIMIT, random_state=42)
         df = df.reset_index(drop=True)
 
@@ -148,14 +151,6 @@ def load_and_clean() -> pd.DataFrame:
     # Day-of-week is not available in Uber Movement aggregated data;
     # set a placeholder so the pipeline shape stays consistent.
     df["day_of_week"] = 0
-
-    # ── Target variable ──────────────────────────────────────────────
-    # Convert mean_travel_time (seconds) → minutes for readability.
-    df["travel_time_min"] = df[target_col] / 60.0
-
-    # Remove unrealistic targets
-    df = df[df["travel_time_min"] > 0]
-    df = df[df["travel_time_min"] < 120]  # cap at 2 hours
 
     print(f"   Final shape: {df.shape}")
     return df
@@ -222,16 +217,27 @@ def build_preprocessor(df: pd.DataFrame):
 
 def train_and_compare(preprocessor, X: pd.DataFrame, y: pd.Series):
     """
-    Train RF, HistGBR, SVR.  Evaluate on RMSE and R².
+    Train RF, HistGBR, SVR using a grouped OD-pair split.
+    Evaluate on MAE, RMSE, and R².
     Return (best_pipeline, best_name, results_dict).
     """
-    X_train, X_test, y_train, y_test = train_test_split(
-        X, y, test_size=0.2, random_state=42
-    )
+    if "sourceid" in X.columns and "dstid" in X.columns:
+        groups = X["sourceid"].astype(str) + "_" + X["dstid"].astype(str)
+        gss = GroupShuffleSplit(n_splits=1, test_size=0.2, random_state=42)
+        train_idx, test_idx = next(gss.split(X, y, groups=groups))
+        X_train, X_test = X.iloc[train_idx], X.iloc[test_idx]
+        y_train, y_test = y.iloc[train_idx], y.iloc[test_idx]
+        print(f"   Grouped OD split: train={len(X_train):,}, test={len(X_test):,}")
+    else:
+        from sklearn.model_selection import train_test_split
+        X_train, X_test, y_train, y_test = train_test_split(
+            X, y, test_size=0.2, random_state=42
+        )
 
     regressors = {
         "Random Forest": RandomForestRegressor(
-            n_estimators=100, n_jobs=-1, random_state=42
+            n_estimators=50, max_depth=12, min_samples_leaf=5,
+            n_jobs=-1, random_state=42,
         ),
         "HistGradientBoosting": HistGradientBoostingRegressor(
             random_state=42
@@ -267,11 +273,12 @@ def train_and_compare(preprocessor, X: pd.DataFrame, y: pd.Series):
         pipe.fit(X_tr, y_tr)
 
         y_pred = pipe.predict(X_test)
+        mae = mean_absolute_error(y_test, y_pred)
         rmse = np.sqrt(mean_squared_error(y_test, y_pred))
         r2 = r2_score(y_test, y_pred)
 
-        results[name] = {"rmse": rmse, "r2": r2}
-        print(f"   RMSE = {rmse:.4f}  |  R² = {r2:.4f}")
+        results[name] = {"mae": mae, "rmse": rmse, "r2": r2}
+        print(f"   MAE = {mae:.4f}  |  RMSE = {rmse:.4f}  |  R² = {r2:.4f}")
 
         if name == "Random Forest":
             best_rf_pipeline = pipe
@@ -281,9 +288,9 @@ def train_and_compare(preprocessor, X: pd.DataFrame, y: pd.Series):
             best_name = name
             best_pipeline = pipe
 
-    # Force the return of the Random Forest model
+    # Select Random Forest per the project report
     if best_rf_pipeline is not None:
-        print(f"\n[!] Overriding model selection to forcefully use Random Forest as requested.")
+        print("\n[!] Selecting Random Forest as the deployed model (per report).")
         best_name = "Random Forest"
         best_pipeline = best_rf_pipeline
 
@@ -292,15 +299,15 @@ def train_and_compare(preprocessor, X: pd.DataFrame, y: pd.Series):
 
 def print_comparison_table(results: dict, best_name: str):
     """Print a clean terminal comparison table."""
-    print("\n" + "=" * 58)
-    print(f"  {'Model':<28} {'RMSE':>10} {'R²':>10}  ")
-    print("-" * 58)
+    print("\n" + "=" * 70)
+    print(f"  {'Model':<24} {'MAE':>10} {'RMSE':>10} {'R²':>10}  ")
+    print("-" * 70)
     for name, metrics in results.items():
         marker = " 🏆" if name == best_name else ""
         print(
-            f"  {name:<28} {metrics['rmse']:>10.4f} {metrics['r2']:>10.4f}{marker}"
+            f"  {name:<24} {metrics['mae']:>10.4f} {metrics['rmse']:>10.4f} {metrics['r2']:>10.4f}{marker}"
         )
-    print("=" * 58)
+    print("=" * 70)
 
 
 # =====================================================================
@@ -331,12 +338,13 @@ def main():
     # 4. Print comparison
     print_comparison_table(results, best_name)
 
-    # 5. Persist best model
+    # 5. Persist best model (compressed for GitHub/Render deployment)
     os.makedirs(MODELS_DIR, exist_ok=True)
-    joblib.dump(best_pipeline, OUTPUT_PKL)
-    print(f"\n💾 Best model saved → {OUTPUT_PKL}")
+    joblib.dump(best_pipeline, OUTPUT_PKL, compress=3)
+    size_mb = os.path.getsize(OUTPUT_PKL) / (1024 * 1024)
+    print(f"\n💾 Best model saved → {OUTPUT_PKL} ({size_mb:.2f} MB)")
     print(f"   Model: {best_name}")
-    print(f"   R² = {results[best_name]['r2']:.4f}")
+    print(f"   MAE = {results[best_name]['mae']:.4f} | RMSE = {results[best_name]['rmse']:.4f} | R² = {results[best_name]['r2']:.4f}")
     print("\n✅ Pipeline complete. The Flask app will use this model.\n")
 
 

@@ -35,9 +35,9 @@ import joblib
 import numpy as np
 import pandas as pd
 from sklearn.compose import ColumnTransformer
-from sklearn.ensemble import HistGradientBoostingRegressor
-from sklearn.metrics import mean_squared_error, r2_score
-from sklearn.model_selection import train_test_split
+from sklearn.ensemble import RandomForestRegressor
+from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+from sklearn.model_selection import GroupShuffleSplit
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
@@ -49,18 +49,12 @@ RAW_DIR = os.path.join(PROJECT_ROOT, "Raw")
 MODELS_DIR = os.path.join(PROJECT_ROOT, "models")
 OUTPUT_PKL = os.path.join(MODELS_DIR, "best_traffic_model.pkl")
 
-# ── Peak-hour definitions (same as train_models.py) ─────────────────────
-MORNING_PEAK = (8, 11)
-EVENING_PEAK = (17, 20)
-
+# ── Peak-hour definitions (aligned with route_optimization.py) ───────────
 DOWNSAMPLE_LIMIT = 100_000  # max rows for training (RAM-friendly)
 
 
 def _is_peak(hour: float) -> int:
-    return int(
-        (MORNING_PEAK[0] <= hour <= MORNING_PEAK[1])
-        or (EVENING_PEAK[0] <= hour <= EVENING_PEAK[1])
-    )
+    return int((8 <= hour < 11.5) or (17 <= hour < 20.5))
 
 
 # =====================================================================
@@ -109,9 +103,13 @@ def load_and_clean() -> pd.DataFrame:
     for col in numeric_cols:
         df = df[np.isfinite(df[col]) & (df[col] >= 0)]
 
-    # Downsample for memory
+    # Target: seconds → minutes (filter valid targets BEFORE sampling)
+    df["travel_time_min"] = df[target_col] / 60.0
+    df = df[(df["travel_time_min"] > 0) & (df["travel_time_min"] <= 120)]
+
+    # Reproducible sample for memory
     if len(df) > DOWNSAMPLE_LIMIT:
-        print(f"   ⚠️  Downsampling from {len(df):,} to {DOWNSAMPLE_LIMIT:,} rows")
+        print(f"   ⚠️  Sampling from {len(df):,} to {DOWNSAMPLE_LIMIT:,} rows (random_state=42)")
         df = df.sample(n=DOWNSAMPLE_LIMIT, random_state=42).reset_index(drop=True)
 
     # Feature engineering (same as train_models.py)
@@ -122,10 +120,6 @@ def load_and_clean() -> pd.DataFrame:
 
     df["is_peak_hour"] = df["hour_of_day"].apply(_is_peak)
     df["day_of_week"] = 0  # not in Uber Movement data
-
-    # Target: seconds → minutes
-    df["travel_time_min"] = df[target_col] / 60.0
-    df = df[(df["travel_time_min"] > 0) & (df["travel_time_min"] < 120)]
 
     print(f"   Final shape: {df.shape}")
     return df
@@ -159,25 +153,26 @@ def train_optimized(df: pd.DataFrame):
     X = df[num_cols].copy()
     y = df["travel_time_min"].copy()
 
-    X_train, X_test, y_train, y_test = train_test_split(
-        X, y, test_size=0.2, random_state=42
-    )
+    if "sourceid" in X.columns and "dstid" in X.columns:
+        groups = X["sourceid"].astype(str) + "_" + X["dstid"].astype(str)
+        gss = GroupShuffleSplit(n_splits=1, test_size=0.2, random_state=42)
+        train_idx, test_idx = next(gss.split(X, y, groups=groups))
+        X_train, X_test = X.iloc[train_idx], X.iloc[test_idx]
+        y_train, y_test = y.iloc[train_idx], y.iloc[test_idx]
+        print(f"   Grouped OD split: train={len(X_train):,}, test={len(X_test):,}")
+    else:
+        from sklearn.model_selection import train_test_split
+        X_train, X_test, y_train, y_test = train_test_split(
+            X, y, test_size=0.2, random_state=42
+        )
 
-    # ── HistGradientBoosting: histogram-based = tiny model file ──────
-    # Tuned for accuracy + small size:
-    #   - max_iter=300: enough boosting rounds for convergence
-    #   - max_depth=8: prevents overfitting while capturing complexity
-    #   - max_bins=255: max histogram resolution (default)
-    #   - min_samples_leaf=20: regularization
-    #   - learning_rate=0.1: standard learning rate
-    regressor = HistGradientBoostingRegressor(
-        max_iter=300,
-        max_depth=8,
-        min_samples_leaf=20,
-        learning_rate=0.1,
-        max_bins=255,
+    # Compact RandomForestRegressor (matches report model & fits GitHub/Render limits)
+    regressor = RandomForestRegressor(
+        n_estimators=50,
+        max_depth=12,
+        min_samples_leaf=5,
+        n_jobs=-1,
         random_state=42,
-        verbose=1,
     )
 
     pipeline = Pipeline([
@@ -185,16 +180,18 @@ def train_optimized(df: pd.DataFrame):
         ("regressor", regressor),
     ])
 
-    print(f"\n🔧 Training HistGradientBoostingRegressor on {len(X_train):,} rows …\n")
+    print(f"\n🔧 Training compact RandomForestRegressor on {len(X_train):,} rows …\n")
     pipeline.fit(X_train, y_train)
 
     # Evaluate
     y_pred = pipeline.predict(X_test)
+    mae = mean_absolute_error(y_test, y_pred)
     rmse = np.sqrt(mean_squared_error(y_test, y_pred))
     r2 = r2_score(y_test, y_pred)
 
     print(f"\n{'='*50}")
-    print(f"  HistGradientBoosting Results")
+    print(f"  RandomForestRegressor Results (Compact)")
+    print(f"  MAE  = {mae:.4f} min")
     print(f"  RMSE = {rmse:.4f} min")
     print(f"  R²   = {r2:.4f}")
     print(f"{'='*50}")

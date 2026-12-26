@@ -2,16 +2,17 @@
 database.py — MySQL Telemetry Pipeline
 ========================================
 
-Connects to a local MySQL server via pymysql and logs every route
-query into the `route_telemetry` table.
+Connects to a local MySQL server via pymysql and handles both writing
+and reading route records in the `route_telemetry` table of `traffic_db`.
 
 Resilience: Every database operation is wrapped in try/except.
-If MySQL is unreachable, the routing API continues to work — only
-telemetry logging is silently skipped.
+If MySQL is unreachable, a short retry cooldown prevents repeated
+connect timeouts on every route request while routing continues normally.
 """
 
 import json
 import os
+import time
 from datetime import datetime, timedelta, timezone
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -22,9 +23,17 @@ DB_USER = os.environ.get("DB_USER", "root")
 DB_PASSWORD = os.environ.get("DB_PASSWORD", "")
 DB_NAME = os.environ.get("DB_NAME", "traffic_db")
 
+_RETRY_COOLDOWN_SEC = 60.0
+_last_failure_ts = 0.0
 
-def _get_connection():
-    """Return a new pymysql connection.  Returns None if MySQL is down."""
+
+def _get_connection(force_retry: bool = False):
+    """Return a new pymysql connection, or None if MySQL is unavailable."""
+    global _last_failure_ts
+
+    if not force_retry and _last_failure_ts and (time.time() - _last_failure_ts) < _RETRY_COOLDOWN_SEC:
+        return None
+
     try:
         import pymysql
         conn = pymysql.connect(
@@ -36,8 +45,10 @@ def _get_connection():
             cursorclass=pymysql.cursors.DictCursor,
             connect_timeout=3,
         )
+        _last_failure_ts = 0.0
         return conn
     except Exception as exc:
+        _last_failure_ts = time.time()
         print(f"[DB] MySQL connection failed (non-fatal): {exc}")
         return None
 
@@ -47,7 +58,7 @@ def init_db():
     Create the route_telemetry table if it doesn't exist.
     Silently skips if MySQL is unreachable.
     """
-    conn = _get_connection()
+    conn = _get_connection(force_retry=True)
     if conn is None:
         print("[DB] Skipping table creation — MySQL unavailable.")
         return
@@ -72,6 +83,63 @@ def init_db():
         print("[DB] route_telemetry table ready.")
     except Exception as exc:
         print(f"[DB] Table creation failed (non-fatal): {exc}")
+    finally:
+        conn.close()
+
+
+def retrieve_telemetry(
+    source_node: str = None,
+    destination_node: str = None,
+    limit: int = 50,
+) -> list:
+    """
+    Retrieve recent route telemetry records from MySQL.
+    Matches TelemetryDatabase.retrieveTelemetry() from the design diagram.
+    Returns an empty list if MySQL is unavailable.
+    """
+    conn = _get_connection()
+    if conn is None:
+        return []
+
+    safe_limit = max(1, min(int(limit or 50), 200))
+    clauses = []
+    params = []
+
+    if source_node:
+        clauses.append("source_node = %s")
+        params.append(source_node)
+    if destination_node:
+        clauses.append("destination_node = %s")
+        params.append(destination_node)
+
+    where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+    sql = (
+        f"SELECT id, source_node, destination_node, routing_mode, "
+        f"total_distance_km, travel_time_min, estimated_cost_inr, "
+        f"path_taken, fallback_triggered, query_timestamp "
+        f"FROM route_telemetry{where_sql} "
+        f"ORDER BY id DESC LIMIT %s"
+    )
+    params.append(safe_limit)
+
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute(sql, tuple(params))
+            rows = cursor.fetchall() or []
+        for row in rows:
+            ts = row.get("query_timestamp")
+            if hasattr(ts, "isoformat"):
+                row["query_timestamp"] = ts.isoformat()
+            raw_path = row.get("path_taken")
+            if isinstance(raw_path, str):
+                try:
+                    row["path_taken"] = json.loads(raw_path)
+                except (ValueError, TypeError):
+                    pass
+        return rows
+    except Exception as exc:
+        print(f"[DB] Telemetry retrieve failed (non-fatal): {exc}")
+        return []
     finally:
         conn.close()
 

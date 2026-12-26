@@ -36,6 +36,7 @@ Usage from app.py:
 import math
 import os
 import zlib
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 
 import networkx as nx
@@ -294,8 +295,51 @@ def compute_weighted_graph(
 
     fallback_triggered = False
     live_hits = 0
-    consecutive_live_failures = 0
-    live_circuit_open = False
+
+    # ── Optional concurrent/async TomTom Live API lookup ─────────────
+    # Deduplicate undirected midpoints so directed pairs (u->v, v->u)
+    # share one HTTP call per road segment.
+    live_speed_by_pair = {}
+    if use_live_api and tomtom_api_key:
+        unique_midpoints = {}
+        for u, v in graph.edges():
+            pair_key = tuple(sorted((u, v)))
+            if pair_key not in unique_midpoints:
+                u_data = graph.nodes[u]
+                v_data = graph.nodes[v]
+                unique_midpoints[pair_key] = (
+                    (u_data["lat"] + v_data["lat"]) / 2.0,
+                    (u_data["lng"] + v_data["lng"]) / 2.0,
+                )
+
+        items = list(unique_midpoints.items())
+        consecutive_failures = 0
+        batch_size = 8
+        with ThreadPoolExecutor(max_workers=batch_size) as pool:
+            for start in range(0, len(items), batch_size):
+                batch = items[start:start + batch_size]
+                futures = {
+                    pool.submit(_query_tomtom_speed, lat, lng, tomtom_api_key): pair_key
+                    for pair_key, (lat, lng) in batch
+                }
+                for fut in as_completed(futures):
+                    pair_key = futures[fut]
+                    try:
+                        res = fut.result()
+                    except Exception:
+                        res = None
+                    if res is not None:
+                        live_speed_by_pair[pair_key] = res
+                        consecutive_failures = 0
+                    else:
+                        fallback_triggered = True
+                        consecutive_failures += 1
+                if consecutive_failures >= 3 and not live_speed_by_pair:
+                    fallback_triggered = True
+                    print("[TOMTOM FALLBACK] Circuit breaker tripped after 3 consecutive failures.")
+                    break
+    elif use_live_api:
+        fallback_triggered = True
 
     # ═════════════════════════════════════════════════════════════════
     # SINGLE WEIGHT COMPUTATION LOOP (Spec S1 + S2 merged)
@@ -304,47 +348,22 @@ def compute_weighted_graph(
     for u, v, data in graph.edges(data=True):
         dist_km = data.get("distance_km", 1.0)
 
-        # ────────────────────────────────────────────────────────────
         # STEP 1: ML PREDICTIVE BASELINE (The Historic Core)
-        # ────────────────────────────────────────────────────────────
-        # The trained HistGradientBoostingRegressor predicts base travel
-        # time from historic features: hour, day_of_week, peak, distance.
-        # This is the DEFAULT -- always computed first.
-        # When use_live_api=False (toggle), this is the ONLY source.
-        # ────────────────────────────────────────────────────────────
         predicted_time = predict_edge_travel_time(
             ml_model, model_feature_names,
             u, v, dist_km,
             hour_of_day, day_of_week, is_peak, base_speed,
         )
 
-        # ────────────────────────────────────────────────────────────
-        # STEP 1b: LIVE API OVERRIDE (Optional -- use_live_api toggle)
-        # ────────────────────────────────────────────────────────────
-        # When use_live_api=True AND TomTom returns valid data,
-        # the live speed REPLACES the ML predicted_time for this edge.
-        # When use_live_api=False, this block is SKIPPED entirely
-        # and the ML output is used as-is (Spec S1 toggle).
-        # ────────────────────────────────────────────────────────────
-        if use_live_api and not live_circuit_open:
-            u_data = graph.nodes[u]
-            v_data = graph.nodes[v]
-            mid_lat = (u_data["lat"] + v_data["lat"]) / 2
-            mid_lng = (u_data["lng"] + v_data["lng"]) / 2
-            live_result = _query_tomtom_speed(mid_lat, mid_lng, tomtom_api_key)
+        # STEP 1b: LIVE API OVERRIDE (from concurrent TomTom results)
+        if use_live_api:
+            live_result = live_speed_by_pair.get(tuple(sorted((u, v))))
             if live_result is not None:
                 speed_kmh, _ = live_result
                 predicted_time = (dist_km / speed_kmh) * 60.0  # Override ML
                 live_hits += 1
-                consecutive_live_failures = 0
             else:
-                fallback_triggered = True  # TomTom failed -> ML stays as-is
-                consecutive_live_failures += 1
-                if consecutive_live_failures >= 3:
-                    live_circuit_open = True
-                    print("[TOMTOM FALLBACK] Circuit breaker tripped after 3 consecutive failures.")
-        elif use_live_api and live_circuit_open:
-            fallback_triggered = True
+                fallback_triggered = True
 
         # ── Congestion multiplier for segment color rendering ────────
         if dist_km > 0 and predicted_time > 0:

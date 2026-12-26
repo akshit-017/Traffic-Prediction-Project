@@ -146,32 +146,34 @@ EDGES = [
 # GRAPH BUILDER
 # =====================================================================
 
-def build_graph() -> nx.Graph:
-    """Construct a NetworkX graph from the node/edge definitions."""
-    G = nx.Graph()
+def build_graph() -> nx.DiGraph:
+    """Construct a directed NetworkX graph from the node/edge definitions."""
+    G = nx.DiGraph()
 
     for name, coords in NODES.items():
         G.add_node(name, name=name, lat=coords["lat"], lng=coords["lng"])
 
     for u, v, dist in EDGES:
         G.add_edge(u, v, distance_km=dist)
+        G.add_edge(v, u, distance_km=dist)
 
     return G
 
 
-def load_graph() -> nx.Graph:
+def load_graph() -> nx.DiGraph:
     """
-    Load the Bengaluru road graph.
+    Load the Bengaluru road graph as a directed graph (G = (V, E)).
 
-    Tries to deserialise from `graph_data.json` first for speed;
-    falls back to building from the hardcoded definitions.
+    Each bidirectional road segment in `graph_data.json` is stored as a pair
+    of directed edges (u -> v and v -> u, with reversed road_coords for v -> u).
+    Falls back to building from the hardcoded definitions.
     """
     if os.path.exists(GRAPH_JSON):
         try:
             with open(GRAPH_JSON, "r", encoding="utf-8") as f:
                 data = json.load(f)
 
-            G = nx.Graph()
+            G = nx.DiGraph()
             for node in data["nodes"]:
                 G.add_node(
                     node["id"],
@@ -180,14 +182,16 @@ def load_graph() -> nx.Graph:
                     lng=node["lng"],
                 )
             for edge in data["edges"]:
-                kwargs = {"distance_km": edge["distance_km"]}
+                src, dst = edge["source"], edge["target"]
+                fwd_kwargs = {"distance_km": edge["distance_km"]}
+                rev_kwargs = {"distance_km": edge["distance_km"]}
                 if "road_coords" in edge and edge["road_coords"]:
-                    kwargs["road_coords"] = edge["road_coords"]
-                G.add_edge(
-                    edge["source"],
-                    edge["target"],
-                    **kwargs,
-                )
+                    coords = edge["road_coords"]
+                    fwd_kwargs["road_coords"] = coords
+                    rev_kwargs["road_coords"] = list(reversed(coords))
+                G.add_edge(src, dst, **fwd_kwargs)
+                if not G.has_edge(dst, src):
+                    G.add_edge(dst, src, **rev_kwargs)
             return G
         except Exception as e:
             print(f"[GRAPH] Failed to load JSON, falling back to build: {e}")
@@ -197,7 +201,7 @@ def load_graph() -> nx.Graph:
 
 
 def generate_json():
-    """Serialise the graph to graph_data.json."""
+    """Serialise the unique bidirectional road segments to graph_data.json."""
     G = build_graph()
 
     nodes = []
@@ -209,8 +213,13 @@ def generate_json():
             "lng": attrs["lng"],
         })
 
+    seen = set()
     edges = []
     for u, v, attrs in G.edges(data=True):
+        key = tuple(sorted((u, v)))
+        if key in seen:
+            continue
+        seen.add(key)
         edge_data = {
             "source": u,
             "target": v,

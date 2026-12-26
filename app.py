@@ -26,7 +26,7 @@ import requests
 from flask import Flask, jsonify, make_response, render_template, request, send_from_directory
 
 from bengaluru_graph import load_graph
-from database import init_db, log_telemetry
+from database import init_db, log_telemetry, retrieve_telemetry
 from route_optimization import (
     compute_weighted_graph,
     find_optimal_route,
@@ -86,7 +86,7 @@ _fleet_lock = threading.Lock()
 
 # ── Load Graph ───────────────────────────────────────────────────────
 GRAPH = load_graph()
-print(f"[GRAPH] Loaded: {GRAPH.number_of_nodes()} nodes, {GRAPH.number_of_edges()} edges")
+print(f"[GRAPH] Loaded: {GRAPH.number_of_nodes()} nodes, {GRAPH.number_of_edges()} directed edges")
 
 # ── Load ML Model ────────────────────────────────────────────────────
 ML_MODEL = None
@@ -327,6 +327,9 @@ def predict_route():
 
     # Parse departure time
     departure = _get_ist_datetime(departure_time)
+
+    # Retrieve recent historical telemetry for this OD pair (Fig. 5.5; non-fatal)
+    _ = retrieve_telemetry(source_node=source, destination_node=destination, limit=5)
 
     # Work on a copy so concurrent requests don't clash
     G = GRAPH.copy()
@@ -759,6 +762,23 @@ def telemetry():
         "status": "deviated",
         "message": "Deviated by over 100m. Server auto-purged session."
     })
+
+
+@app.route("/api/telemetry_history", methods=["GET"])
+def telemetry_history():
+    """Retrieve stored route telemetry records from MySQL (non-fatal if offline)."""
+    source = _clean_str(request.args.get("source_id")) or None
+    destination = _clean_str(request.args.get("destination_id")) or None
+    try:
+        limit = int(request.args.get("limit", 50))
+    except (TypeError, ValueError):
+        limit = 50
+    records = retrieve_telemetry(
+        source_node=source,
+        destination_node=destination,
+        limit=limit,
+    )
+    return jsonify({"records": records, "count": len(records)})
 
 
 @app.route("/api/fleet_status", methods=["GET"])
