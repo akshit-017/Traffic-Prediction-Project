@@ -448,7 +448,7 @@ def predict_route():
         "estimated_cost_inr": estimated_cost_inr,
         "model_name": mode_label,
         "departure": departure.isoformat(),
-        "is_peak": bool(is_peak_hour(hour_of_day)),
+        "is_peak": bool(is_peak_hour(hour_of_day, departure.weekday())),
     })
 
 

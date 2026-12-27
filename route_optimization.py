@@ -48,14 +48,14 @@ IST = timezone(timedelta(hours=5, minutes=30))
 # ── Realistic Bengaluru speed profiles (km/h) ───────────────────────
 # Based on Bengaluru Traffic Police / Google Maps data
 SPEED_PROFILES = {
-    # hour_range: (weekday_speed, weekend_speed)
-    "night":      (35, 40),   # 22:00 – 06:00
-    "early_am":   (30, 38),   # 06:00 – 08:00
-    "morning_pk": (14, 28),   # 08:00 – 11:30  (heavy congestion)
-    "midday":     (22, 30),   # 11:30 – 16:00
-    "evening_pk": (12, 25),   # 17:00 – 20:30  (worst congestion)
-    "late_eve":   (25, 32),   # 20:30 – 22:00
-    "pre_pk":     (18, 28),   # 16:00 – 17:00
+    # hour_range: (weekday_speed, saturday_speed, sunday_speed)
+    "night":      (35, 38, 41),   # 22:00 – 06:00
+    "early_am":   (30, 36, 40),   # 06:00 – 08:00
+    "morning_pk": (14, 26, 32),   # 08:00 – 11:30  (heavy weekday congestion)
+    "midday":     (22, 29, 34),   # 11:30 – 16:00
+    "evening_pk": (12, 24, 30),   # 17:00 – 20:30  (worst weekday congestion)
+    "late_eve":   (25, 31, 35),   # 20:30 – 22:00
+    "pre_pk":     (18, 27, 32),   # 16:00 – 17:00
 }
 
 
@@ -63,9 +63,14 @@ SPEED_PROFILES = {
 # HELPER FUNCTIONS
 # =====================================================================
 
-def get_speed_for_time(hour: float, is_weekend: bool) -> float:
-    """Return realistic average speed (km/h) for a given hour of day."""
-    idx = 1 if is_weekend else 0
+def get_speed_for_time(hour: float, is_weekend: bool, day_of_week: int = None) -> float:
+    """Return realistic average speed (km/h) for hour of day and weekday/Sat/Sun."""
+    if day_of_week == 6:
+        idx = 2  # Sunday (lightest)
+    elif day_of_week == 5 or is_weekend:
+        idx = 1  # Saturday / generic weekend
+    else:
+        idx = 0  # Weekday
     if hour < 6:
         return SPEED_PROFILES["night"][idx]
     elif hour < 8:
@@ -84,8 +89,10 @@ def get_speed_for_time(hour: float, is_weekend: bool) -> float:
         return SPEED_PROFILES["night"][idx]
 
 
-def is_peak_hour(hour: float) -> int:
-    """Return 1 if hour falls within morning (08-11:30) or evening (17-20:30) peak."""
+def is_peak_hour(hour: float, day_of_week: int = None) -> int:
+    """Return 1 if weekday hour falls within morning (08-11:30) or evening (17-20:30) peak."""
+    if day_of_week is not None and day_of_week >= 5:
+        return 0
     return int((8 <= hour < 11.5) or (17 <= hour < 20.5))
 
 
@@ -293,8 +300,8 @@ def compute_weighted_graph(
     hour_of_day = departure.hour + departure.minute / 60.0
     day_of_week = departure.weekday()
     is_weekend = day_of_week >= 5
-    is_peak = is_peak_hour(hour_of_day)
-    base_speed = get_speed_for_time(hour_of_day, is_weekend)
+    is_peak = is_peak_hour(hour_of_day, day_of_week)
+    base_speed = get_speed_for_time(hour_of_day, is_weekend, day_of_week)
     free_flow_speed = get_speed_for_time(3, False)  # 3 AM = free flow reference
 
     fallback_triggered = False
